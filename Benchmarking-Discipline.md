@@ -51,17 +51,45 @@ limitations stated, rather than in µs.
 Datasheet numbers are for datasheets. The reproducible pattern: every perf table computes
 `roof = probe_on_the_same_device()`:
 
-- **Memory roof** = a strided-copy kernel (read+write, big buffer) → measured GB/s.
-- **Compute roof** = register-resident MMA loop (no memory traffic) → measured TFLOP/s.
+- **Memory roof** = a strided-copy kernel (read+write, big buffer) → measured GB/s. MI300A:
+  2868 GB/s HBM, 3219 GB/s L2, 7090 GB/s LDS fill — three *different* copy roofs for three
+  levels, and the right one depends on where your kernel's data actually lives.
+- **Compute roof** = register-resident MMA loop (no memory traffic) → measured TFLOP/s
+  (GB10: 252 TFLOP/s bf16).
+- **Copy roof for copy-flavored kernels**: the p2p_kv_donate plan is judged against a plain D2D
+  copy kernel (1.46 TB/s payload), not against the HBM read peak — it sits at 94% of the copy
+  roof and 100% of the idle-NVLink-pair copy roof. Judged against the read peak it would look
+  like 40% — a verdict-killing mislabel ([[The-Roofline-Method]], [[Same-Algorithm-Two-Chips]]).
 
-The GB10 story ([[The-Roofline-Method]]) shows why: using the GEMM itself as the "compute probe"
-measured the memory roof by accident (8 vs the real 252 TFLOP/s) and made the kernel look 31×
-worse than it was. A roof probe must be *incapable* of hitting the other roof.
+The GB10 story ([[The-Roofline-Method]]) shows why in-binary probes matter: using the GEMM itself
+as the "compute probe" measured the memory roof by accident (8 vs the real 252 TFLOP/s) and made
+the kernel look 31× worse than it was. A roof probe must be *incapable* of hitting the other
+roof.
 
 And the cached-vs-uncached split for **L2-vs-DRAM** questions: separate prefill (unique pages,
 cache-flush warmup per launch → DRAM) from decode (same repeated pages → L2) passes, and *report
 the effective cache parameter per pass* (MI300A measured λ ≈ 0.1 prefill, 1.0 decode). A decode
 kernel that "loses" to prefill numbers is usually just comparing L2 to DRAM.
+
+## Harness hygiene that pays for itself
+
+The benchmarking reference's checklist, as the repo applies it:
+
+- **Warmup, then time** — a throwaway batch first; never include the first launch in the timed
+  window (the §first-sample story).
+- **Iteration count from variance, not habit** — keep doubling until `std/mean` settles (<1–2%);
+  a fixed 100 iterations is a guess. Time enough that runtime ≥100× the timer granularity.
+- **The right clock for the question** — HIP/CUDA events around the device window (+ sync before
+  reading), `steady_clock` for host-side and overlap timing. A chrono-around-a-launch number
+  measures launch overhead, not the kernel.
+- **Record a distribution, not a number** — min (best achievable), median (typical), mean, std
+  (reproducibility); the perf docs' tables are medians by convention, with the raw log linked.
+- **Same harness for every version** — the only way a step's delta means anything. One job, one
+  seed, one byte model ([[The-Optimization-Ladder]] meta-rule 3).
+- **Idle-vs-loaded matters for comm**: peer-write H100 numbers were taken under concurrent
+  memory-bound compute and labeled as such; the p2p_gather kernel is flat ~210 µs idle *or*
+  under load (immune to 4 blocks/SM of competing work) — but you only know that by measuring
+  both.
 
 ## The counters are the truth; the summary is the rumor
 
@@ -75,6 +103,33 @@ ncu/omniperf episodes that reversed the theory:
 - **The mislabeled roofline tag**: KDA's bench printed "memory-bound, 0.43 AI" for a kernel that
   had stopped moving those bytes two optimizations ago. Re-derive byte models when the data path
   changes ([[The-Roofline-Method]]).
+- **The one-workgroup BLAS dispatch**: the GLM gate GEMV (`[128,4096]`) was attributed 2.483
+  ms/token in a profile; the counter probe on the exact shape showed *why* — a single workgroup
+  on 228 CUs with ~32× padded FLOPs. It also resolved an attribution puzzle honestly: a fresh
+  isolated `[128,4096]` GEMV measures ~6 µs, ×34 layers ×2 sites ≈ 400 µs/token, not 6.5 ms — so
+  the in-situ cost lives in the *dispatch path* (strides, launch gaps, attribution), and the
+  cheap lever is TunableOp (8–32% recovered), not a better isolated kernel.
+
+### Which profiler, and in what order
+
+The profiling reference's choice matrix, distilled to the repo's practice:
+
+| Tool | Scope | Use it for | AMD↔NVIDIA |
+|---|---|---|---|
+| **omnitrace** | whole-program timeline | launch gaps, host/device overlap, serial host work | ≈ nsys |
+| **omniperf** | single kernel | utilization %, stall reasons, L2 hit rate | ≈ ncu |
+| **rocprof** | raw counters | quick `--stats` timing; custom counter sets; the one-workgroup probe | ≈ CUPTI |
+| `rocm-smi` / `nvidia-smi` | device state | clocks, throttle, memory — *first*, always | — |
+
+The loop that worked: **state the hypothesis → one counter to test it → fix exactly one named
+cause → re-benchmark (not re-profile)**. The benchmark, not the profiler, is the court of
+appeal: profiler overhead distorts timing, and a single fix can move the bottleneck to a
+different resource (that's expected — re-state the hypothesis and go again).
+
+Counter names worth memorizing (AMD): `MemUnitStalled` (waiting on memory — coalescing/L2 miss),
+`LDSBankConflict` (your pad is wrong), `MFMAInsts` vs `VALUInsts` (which unit is actually
+working), `FetchSize`/`WriteSize` per request (coalescing quality). The stall reason names the
+resource the wavefront is waiting on — read the top one, ignore the dashboard.
 
 Profiling-order heuristic that emerged: **rocm-smi for clocks, one metric per hypothesis
 (grid/CUs, DRAM%, unit busy%), and never three counters at once.**

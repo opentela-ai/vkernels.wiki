@@ -79,6 +79,25 @@ Consequences:
   ±30% across nodes; ratios within one run are the trustworthy currency
   ([[Benchmarking-Discipline]]).
 
+## The end-to-end evidence: capture in production numbers
+
+The graph-capture rules are not theory — the repo has the serving datapoints:
+
+| Workload | Hardware | Metric | Eager | Captured (breakable cudagraph) |
+|---|---|---|---:|---:|
+| Kimi-K3 PP3/TP8 dummy | 6× MI300A | aggregate tok/s | 25.3 | **35.2 (1.39×)** |
+| | | p50 latency | 92.0 s | **62.5 s** |
+| PP boundary replay | 4× H100 NVL | per-boundary host cost | ~5.5 µs | **~3.3 µs, payload-independent** |
+| Host coordination, KV boundary | 4× H100 NVL | relative | 19× | **618× fewer syncs** |
+
+Two honest footnotes from the K3 profile ([[Kernel-Catalog]]): the 1.39× is entirely the captured
+non-MoE graph — the MoE region is *unchanged* because it is gated by a **host sync
+(`topk_ids.cpu()`) that consumes 97–100% of the MoE step** on PP0. The named fix is a device-side
+`moe_align_block_size` (removing the sync) — capture amplifies whatever the host was doing, and
+if the host was the bottleneck, capture just makes the idling cheaper. Second: p50 *latency*
+improved more than throughput (92→62.5 s) — removing per-step host work helps tail latency more
+than steady-state rate, which matters for serving SLOs.
+
 ## The decode stack, assembled
 
 What a single decode token touches on GLM-5.3-Flash / Kimi-K3 (see [[Kernel-Catalog]] for
@@ -104,9 +123,21 @@ numerics at 2.4e-15 against fp64 mirrors — with the fp64-mirror technique
 3. **Explicit backend selection + logged fallback reasons**; never recover from a partial launch
    by silently continuing.
 4. **Stream-safe ABI**: explicit stream parameter, no relaunch on stream 0, refuse capture rather
-   than mis-capture.
+   than mis-capture. The HIP DSA/MHC/KDA wrapper is the worked example: capture refusal is
+   *verified to fire* inside an active capture, eager execution verified on non-default streams
+   and non-current devices — while the explicit-stream ABI that would *enable* capture remains
+   the open item (issue #69). "Correct but incapable of capture" is a legitimate, declarable
+   state; "silently uncapturable" is not.
 5. **Regime selector** (decode vs prefill tile/kernel) measured, not guessed.
 6. **Reproducible on-cluster runner** with `#SBATCH` partition pinned ([[Debugging-Case-Files]]
    case 3) and an ENV fingerprint.
 7. **Acceptance = correctness gate + perf gate + quality gate**, in that order, with the quality
    gate able to veto ([[Numerics-and-Oracle-Contracts]]).
+8. **Per-backend precision policies are contracts too**: the HIP mHC pre-GEMM path computes raw
+   and rescales after; the Triton path normalizes and rounds BF16 *before* projection. Both are
+   correct; they are not interchangeable, and the wrapper must record which one ran. The
+   `_fn_f32` kernel cache must invalidate on device change *and* weight replacement — cache
+   keys are part of the numerics surface (issue #69 findings).
+9. **Retune after stack changes**: a captured graph bakes tuning choices; a new torch/Triton/
+   ROCm version can invalidate them. Tuning cached in-process must be re-derived when the stack
+   fingerprint changes — same rule as the frozen-artifact validators.

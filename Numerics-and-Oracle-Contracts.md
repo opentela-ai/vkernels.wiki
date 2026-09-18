@@ -24,6 +24,15 @@ Rules that make this work:
 - Device-vs-oracle tolerance is explicit per path: bf16-storage paths get `max_rel < 2e-2`
   (or ~1e-2); fp32-storage paths get ~2e-5; decode GEMV vs oracle hit 7.5e-3 (one bf16 ulp at
   output scale). A tolerance you can't explain is a bug you haven't met yet.
+- The GLM fp8 GEMV's oracle cross-check is deliberately multi-layered: 8/8 configs vs the CPU
+  oracle *including* the SEGS-template instantiations and the generic odd-segment path (K=1152),
+  plus a GPU-vs-CPU oracle sweep on the MoE fused primitive (cpu-rel 0.0015–0.029 at M=1/2/4)
+  and a **bit-exact** host dequant A/B (7.34 M bf16 values across 1792 tiles, LUT vs reference:
+  zero mismatches). "Bit-exact" is achievable when both sides run the same integer LUT — and it
+  is the strongest evidence type there is; use it whenever the op permits.
+- The megakernel program extends the model to *whole steps*: an fp64 mirror of the entire decode
+  step is the oracle, and the compiled kernel must match at mirror precision (2.4e-15 on logits)
+  with every persistent state pool evolving identically ([[The-Compiler-and-Megakernel-Program]]).
 
 ## Rounding rules that matter
 
@@ -112,6 +121,23 @@ Frozen tuning artifacts are deployment inputs, not benchmark exhaust. The framew
   held-out measurement is supplied.
 - **Perf-only reports are stamped** "not claimed — performance-only measurement." A fast kernel
   that hasn't passed quality gates is not a candidate; the speedup number doesn't vote.
+
+Two implementation lessons from hardening the loader on real hardware (issue #63 investigation):
+
+- **The validator-name bug**: the loader required a `ROCM_VERSION` validator, but PyTorch's
+  `torch.cuda.tunable.write_file` emits `HIP_VERSION` — so it rejected *every* genuine artifact.
+  Found only by running the real pipeline end-to-end on beverin (job 628932) and fixed with a
+  regression test built from the real CSV schema. Test the *real* artifact format, not your
+  memory of it.
+- **The autotuner is nondeterministic across runs**: job 628932 picked a RocBLAS gemm for M=1;
+  a re-run picked `Default` for M=1 and the gemm for M=2. Any contract that assumes the tuner's
+  choice is stable — including "reject Default" — is standing on sand; record the choice and gate
+  promotion separately.
+
+And the tuning-persistence boundary condition: TunableOp settings are **process-global and
+declared thread-unsafe for concurrent tuning**, so the frozen path must toggle settings under a
+serialized-inference assumption and refuse graph capture. Concurrency and capture-invalidation
+remain open acceptance items — declared, not hand-waved.
 
 ## When the gate binds, not the kernel
 

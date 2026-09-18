@@ -45,6 +45,30 @@ columns across blocks (strict split made it *worse* — see §3 — the blocked-
 **Takeaway:** before tuning anything inside the block, compute `grid_size / CU_count`. If it's
 under ~2, the kernel is starved and no inner-loop improvement can show it.
 
+### The gallery of one-block (and few-block) pathologies
+
+The mhc case was not alone. Every member of this family has the same signature — a normal-looking
+kernel whose grid is a rounding error against the machine:
+
+| Kernel | Grid at decode | CUs idle | Symptom | Fix / status |
+|---|---|---|---|---|
+| `mhc_pre_gemm_sqrsum` | **1 block** | 227/228 | 278 µs, 0.1% HBM | blocked chain → 10.5× (issue #79) |
+| `mla_fwd` decode H=1 | **1 block** | 227/228 | 5.5 ms walking 8192 keys | split-K=228 → 82× (issue #82) |
+| `dsa_sparse_fwd` decode | 64 blocks | 164/228 (28%) | serial key walk, 0.4% HBM | split-key → up to 20× |
+| `kda_layer_norm_gated` | 32 blocks | 196/228 | 174 µs, 72 GB/s (1.4%) | known; occupancy-capped by shape |
+| `dsa_topk_logits` (indexer) | 1 wavefront | ~227/228 | 264 µs at msl=512 | mfma variant 10.3×; split_kv=64 → 4.7× more, near-linear to 64 CUs |
+| GLM `[128,4096]` gate GEMV (BLAS) | **1 workgroup** | 227/228 | 2.483 ms/token attributed (issue #68) | counter-probe reproduced the single-workgroup dispatch + ~32× padded FLOPs; occupancy-aware GEMV is the fix |
+
+Two of these (MLA decode, the GLM gate GEMV) were *BLAS/library* dispatches, not our kernels —
+the lesson generalizes: **any GEMV-shaped call at M=1 can silently become a one-block kernel**,
+and the way to catch it is a counter probe (`rocprof` on the exact shape), not reading docs
+([[Benchmarking-Discipline]]).
+
+The indexer case adds a twist: its `split_kv` scaled *near-linearly to 64 CUs* (190 µs at msl=4096,
+4.7× vs split=1) and batch scaling was free to ~228 — i.e. once a kernel is occupancy-bound at
+one wavefront, **every dimension of parallelism you can buy is profit**, and the serial-chain
+analysis of §2 tells you which dimension to buy first.
+
 ### When the grid *can't* grow
 
 The counterpoint: the MoE **decode** config at M=1 has grid 192 blocks for 228 CUs (0.84/CU) and
@@ -53,6 +77,13 @@ Split-K (splitting the K reduction across blocks) is the standard escape; the K-
 layout study added a subtlety: it coalesces beautifully but *reduces memory-level parallelism*,
 so it lost at M ≤ 8 (fewer outstanding requests when the grid is already sub-1/CU) and won at
 M ≥ 16. Crossover ≈ M=8. Even "obviously better" layouts are regime-dependent.
+
+The decode config has a second, deeper grid problem: **padding**. EM (padded rows) was 3456
+against 288 real routed rows — **93.8% of the compute is padding** at the K3 routing shape
+(M=1, E=256, k=16). That is why the fused MoE decode numbers sit at 0.07% of the compute roof
+and why the honest SOL for the MoE decode family is not a compute roof at all; it is
+`align_block_size` + routing hygiene (the device-side `moe_align_block_size` is the named
+follow-up, [[Kernel-Catalog]]). Occupancy tuning cannot rescue a grid whose work is mostly fake.
 
 ## 2. Latency chains are roofs too
 
@@ -84,6 +115,12 @@ The sparse-attention decode kernel at GLM-5.3-Flash launched 64 blocks (one per 
 irrelevant; the serial chain was everything. The split-key path (partial blocks over key ranges +
 a normalized-partial combine in the log2 domain) delivered **4.5×/6.7×/20×** at topk=
 128/256/2048, with the optimum at 8–32 keys per split (fitted as `min(ceil(sqrt(2·topk)), topk)`).
+
+The same cure appears twice more in the catalog: **MLA decode** (split=228 → 82×, above) and the
+**fp8 GEMV's split-K** (`sk ∈ {1,2,4,8}` picked by an occupancy rule — "enough partials for ≥2
+blocks/CU", which is exactly this page's grid check written as a kernel parameter). Serial-chain
+splitting with a small combine kernel is arguably the single highest-yield mechanism in the whole
+repo: 10.5×, 82×, 20×, 7.4×, 37× — all from refusing to let one block do a chain's work.
 
 ### KDA: the serial recurrence and its four barriers
 

@@ -21,9 +21,35 @@ The MoE prefill `sA` rows at `kBK=64` made all 16 lanes of a row group hit the s
 the A-fragment read. Fix: **pad by 2 halfwords** (`kSA_P = kBK + 2`) — the decode kernels had
 inherited this padding from day one; the prefill kernel hadn't. (Issue #76 pipeline variants.)
 
+### Case 3: the padding that *regressed* (the counter-example)
+
+Applying the same medicine to the other operand — padding `sB` — looked equally safe and
+**regressed larger-M shapes up to +28%** (K3 MoE at M=4); the revert commit's message is the
+testament: *"keep sA pad only"*. Padding costs LDS capacity and changes the store pattern; the
+conflict it fixes may be rarer than the cost it adds. **Every pad is a hypothesis.** This is also
+a [[Debugging-Case-Files]] pattern: the regression only appeared at one M in the sweep — a
+single-point benchmark would have shipped it.
+
 > **Heuristic:** every `__shared__` 2-D array gets a pad that makes its stride non-integral in
-> banks (stride % 32 ≠ 0), chosen to preserve vector alignment. Then verify with the profiler —
-> or with the 20× you just lost.
+> banks (stride % 32 ≠ 0), chosen to preserve vector alignment — *unless measurement says the
+> conflict doesn't bind*. Then verify with the profiler — or with the 20× you just lost.
+
+## The conflict rules, precisely
+
+From the layout reference, the rules that decide whether your pad is needed:
+
+- `bank = (addr / 4) % 32`. Threads reading the **same** address broadcast — no conflict.
+- A conflict is ≥2 threads **in the same half-wavefront** (lanes 0–31, or 32–63) hitting
+  different addresses in one bank. A 64-lane wavefront does LDS in **two 32-lane cycles** —
+  analyze each half separately; a pattern that conflicts on one half may be free on the other.
+- Coalescing to global is the same story one level up: a wavefront touches memory in **64-byte
+  cacheline segments**; 64 lanes × 4 B consecutive = 4 lines = ideal. Stride-N access costs N×
+  the line fetches.
+- NVIDIA's TMA can apply a swizzle on write transparently; **on AMD the swizzle is yours** — in
+  the address arithmetic or via `ds_swizzle_b32` (`0x8000` lane-XOR, `0x80FF` broadcast,
+  `0x8140` rotate-8, custom patterns). Producer, consumer, and the MFMA that reads the tile must
+  all agree on the pattern, and the pattern must live *within an atom* whose size divides the
+  tile's contiguous dimension — a mismatch reads correct bytes as wrong elements.
 
 ## Vectorize everything on the load path
 
@@ -70,6 +96,26 @@ of 256 threads doing length-D dots, note that **parallelizing the dots made low-
 ([[Occupancy-Latency-and-the-Grid]]) — fragment-level cleverness is subject to the same
 binding-resource discipline as everything else.
 
+## Where the bytes live: the five spaces
+
+Every layout decision is really an allocation into one of five spaces — know which, and the
+conflict/coalesce/spill questions answer themselves ([[The-ISA-Level]] has the register
+mechanics):
+
+| Space | Ownership | Role | Failure mode |
+|---|---|---|---|
+| Global (HBM) | device-wide | persistent tensors | ~300+ cycle latency; coalescing or bust |
+| **LDS** | per-workgroup | tile staging | 64 KB/CU, 32 banks; conflicts + capacity-vs-occupancy |
+| **VGPR** | per-thread | fragments, accumulators | 256 max; spill cuts occupancy silently |
+| **SGPR** | per-wavefront | uniform addresses/constants | 104 max; shared by all 64 lanes |
+| Scratch | per-thread, invisible | **VGPR spill** | the worst place — it's global memory wearing a register name |
+
+No distributed shared memory across CUs on AMD (no DSMEM), and no separate tensor memory — MFMA
+accumulators *are* VGPRs, which is why accumulator count is occupancy policy
+([[Occupancy-Latency-and-the-Grid]]). On MI300X-class packages the hierarchy extends outward:
+8 GCDs, each its own device with its own HBM partition and L2 — cross-GCD is peer-copy territory,
+not LDS territory.
+
 ## Low-precision decode: bit tricks and their cost
 
 ### MXFP4 E2M1 → fp32, branchlessly
@@ -109,8 +155,10 @@ encodes the measurement where the decision is made.
 |---|---|---|
 | LDS state rows stride `D+4` | ✅ ~20× on the serial pass | KDA chunked |
 | `sA` pad +2 halfwords | ✅ removes MFMA-fragment conflict | MoE prefill |
+| `sB` pad (the symmetric fix) | ❌ **+28% at M=4** — reverted, "keep sA pad only" | MoE decode |
 | float4 on all latency-bound streams | ✅ 1.15–1.3× | KDA chunked |
 | K-major weight repack | ✅ M≥16 / ❌ M≤8 (crossover ~8) | MoE decode study |
 | Narrow N tile (more A re-reads) | ✅ 1.67–2.66× (grid, not layout) | MoE prefill #76 |
 | uint4 = 8 bf16 per lane, lane-major | ✅ 7090 GB/s LDS fill | MoE primitives |
 | Pinned-VGPR asm MFMA in loops | ❌ corrupts accumulators; use the builtin | MoE primitives |
+| XOR-swizzled LDS tile for dual-access | ✅ conflict-free row *and* column access — when producer/consumer/MFMA agree on the pattern | layout reference |

@@ -161,6 +161,41 @@ kernel launched one block per token, so decode sat on 1 of 304 CUs at 0.1% of HB
 No error, no warning, 278 µs/layer. Caught by the roofline audit habit: *when utilization is far
 below every roof, count the blocks* ([[Occupancy-Latency-and-the-Grid]]).
 
+## Case 12: The JIT that silently can't (tilelang on gfx942)
+
+**Symptom.** The tilelang-based MLA/attention baseline — a plausible competitor on paper — aborts
+at runtime on gfx942: its generated kernel wants more dynamic shared memory than the platform
+exposes on this stack (the generated config exceeds the device's shared-memory cap; the
+mitigation path, halving `hidden_block` 256→128, trades away the performance that justified the
+port).
+
+**Why it matters beyond one tool.** This is one of the *reasons vkernels exists*: the standard
+baseline stack (tilelang, xkernels' Triton backend — which SIGSEGVs under ROCm 6.2.4 on both
+gfx90a and gfx942) cannot run on the primary target. Consequences for measurement honesty:
+
+- On gfx942, "delta to baseline" is **n/a by construction**; the honest comparison is against the
+  roofline and against structure-matched reimplementations (e.g. the fused vs materialized GEMV
+  pair), not against a competitor that won't launch.
+- A tool that fails to JIT on your target is not "slow", it is **absent** — and absent baselines
+  must be declared, not silently skipped, or every table built on them is unverifiable.
+- Same family, different tool: **FlyDSL** (the ROCm DSL) ran but was *numerically wrong* at D=256
+  and moved ~2.7× fewer bytes/second than the split DSA kernel at the same decode pattern.
+  A baseline can be present, fast, and wrong — check its oracle before citing it.
+
+**Technique to keep:** before benchmarking *against* a third-party kernel, run it through *your*
+correctness harness first. A baseline that fails your oracle is not a baseline.
+
+## Case 13: The partition that fixed itself (and the harness that didn't)
+
+A companion to case 3 worth its own entry because it's about *time*, not correctness: the
+`run_moe_aux_correct_mi300.sh` harness required a 20.8 GB container image (`vkernels-full-v2.tar`)
+that later stopped existing on the cluster — the harness rotted while the code stayed healthy.
+Environments are dependencies with expiry dates. The fix pattern: harnesses bootstrap what they
+need (like case 4's Python.h) and their runners carry `#SBATCH` directives (case 3), ENV
+fingerprints, and *no references to mutable cluster state*. A reproducible run is part of the
+deliverable — this page and [[Benchmarking-Discipline]] keep saying it because it keeps being
+true.
+
 ---
 
 ## The meta-techniques
@@ -176,4 +211,6 @@ below every roof, count the blocks* ([[Occupancy-Latency-and-the-Grid]]).
 | Infinity = unwritten memory | inf/NaN-shaped failures → look for rows nobody wrote | #63#4, #58 |
 | One-hot matrices | Verify fragment layouts empirically: one-hot in, identity out | MFMA C-layout |
 | Poison + replay for capture bugs | Graph replay against recycled allocator memory faults loudly | [[Serving-CUDA-Graphs-and-Capture]] |
-| Negative results, written down | 3-barrier race, parallel dots, ws-split, reuse-on-gfx942 — all documented to stop retries | throughout |
+| Oracle-check your baselines | A third-party kernel must pass your correctness harness before it may appear in a table | tilelang/FlyDSL |
+| Declare absent baselines | "n/a by construction" is honest; silently skipped is not | gfx942 Triton/tilelang |
+| Negative results, written down | 3-barrier race, parallel dots, ws-split, reuse-on-gfx942, sB-pad revert — all documented to stop retries | throughout |
