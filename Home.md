@@ -19,6 +19,7 @@ and keep a CPU oracle that defines "correct."*
 
 | Page | What it covers |
 |---|---|
+| [[Quick-Start-Tutorial]] | **Hands-on**: install, build, the Python bindings, the `torch_ops` `OpNotEligible` calling pattern, worked decode-attention / qk-norm-rope examples, gfx942 harness, C ABI/Rust — verified against the current tree. Start here if you want to *use* vkernels. |
 | [[A-Field-Guide-to-the-Hardware]] | The chips (MI300A/MI250X, GB10, A100, H100), the vocabulary map (CU vs SM, wavefront vs warp, LDS vs SMEM), measured rooflines, and the numbers that matter. |
 | [[The-Roofline-Method]] | How to classify a kernel *before* optimizing it: arithmetic intensity, ridge points, measured vs assumed roofs, the launch-bound vs SOL doctrine, sanity checks. |
 | [[The-Optimization-Ladder]] | The ordered sequence of mechanisms that gets a kernel from naive to near-roof — each rung illustrated with real measured wins *and* losses from this repo. |
@@ -35,6 +36,7 @@ and keep a CPU oracle that defines "correct."*
 
 ## Reading paths
 
+- **"I just want to use vkernels."** → [[Quick-Start-Tutorial]] first, then the per-feature docs it links.
 - **"I'm about to write a GPU kernel."** → [[A-Field-Guide-to-the-Hardware]] → [[The-Roofline-Method]] → [[The-Optimization-Ladder]] → [[LDS-and-Data-Layout]].
 - **"My kernel is 100× off the roof and I don't know why."** → [[Occupancy-Latency-and-the-Grid]] first, then [[The-Roofline-Method]], then [[The-ISA-Level]] for instruction-level evidence.
 - **"We're porting to a new GPU."** → [[Same-Algorithm-Two-Chips]] — the ladder itself reorders per chip.
