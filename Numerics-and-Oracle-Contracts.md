@@ -154,6 +154,20 @@ The honest conclusions:
 > Gates are part of the performance design. A numerics gate you can't afford to pass is a
 > performance ceiling wearing a correctness costume.
 
+## The contract lives in the op (the `OpNotEligible` convention)
+
+The oracle pair answers "is this output right?" — but a serving path also needs "can this fused
+path take this input at all?" The torch_ops layer's answer is that **every op owns its full
+eligibility check** (device/arch, dtype, shape, contiguity, backend availability) and signals a
+routine miss with `OpNotEligible` — which deliberately subclasses *both* `ValueError` and
+`TypeError` so historical call sites pinning either flavor keep working. Anything else is a
+caller bug and propagates.
+
+The design consequence is one-line call sites (`if knob: return op(...)`) with the
+hardware/backend knowledge living next to the kernels it describes, and fallback-to-eager as a
+first-class, expected path rather than an error path. It is the two-implementation model applied
+to the *dispatch boundary*: the eager path is not a failure mode, it is the portability tier.
+
 ## Related
 
 - [[Debugging-Case-Files]] — what happens when these contracts are violated in serving.

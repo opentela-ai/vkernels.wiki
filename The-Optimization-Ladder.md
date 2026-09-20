@@ -139,6 +139,12 @@ wavefronts parks the MFMA warps while the producer warps issue all the ALU *on t
 SIMDs*. Specialization only helps when the two workloads bind *different* resources. It stays in
 the tree, behind `VK_MOE_PF_VARIANT=3`, as evidence.
 
+**The postscript that proves the point** (issue #126, `dsa_topk_logits`): a producer/consumer
+prefetch-ring for the K-tiles was implemented, correct, and **+7% slower** (PR #107). The eventual
+9×–32× win came from the opposite rung: a native fp8-MFMA variant that **deleted the LDS staging
+path entirely**. When the staging buffer is the latency, adding machinery to fill it faster is
+measuring your own overhead. Both verdicts are kept in-tree ([[Kernel-Catalog]] → DSA).
+
 ## Rung 8 — Inter-chunk / inter-block parallelism
 
 When one block's work is inherently serial, get parallelism by *splitting the problem*, not the

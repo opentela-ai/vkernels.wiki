@@ -61,18 +61,18 @@ Each op kind is an issue with a contract, an oracle, and a lowering. The decode-
 |---|---|---|---|
 | `rope` (partial rotation, NeoX convention) | #88 ✅ | rotary embedding with `rotary_dim` | shared |
 | `gdn_conv` | #89 ✅ | causal depthwise conv1d + silu decode step | Qwen3.5 GDN |
-| `gdn_delta` | #90 | per-head gated delta rule decode step | Qwen3.5 GDN |
+| `gdn_delta` | #90 ✅ (via #128) | per-head gated delta rule decode step | Qwen3.5 GDN |
 | `gemv_fp8` | #91 ✅ | fp8-blockwise dequant-fused decode projection | DeepSeek-V4 / GLM |
-| `attention_values` (gated) | #92 | per-head sigmoid output gate, full attention | Qwen3.5 |
-| IR: per-row valid lengths + positions | #93 | ragged decode (rows at different sequence positions) | all |
+| `attention_values` (gated) | #92 ✅ (via #128) | per-head sigmoid output gate, full attention | Qwen3.5 |
+| IR: per-row valid lengths + positions | #93 ✅ | ragged decode (rows at different sequence positions) | all |
 | IR: slot-table indirection in Region | #94 ✅ | paged/indirected index sets — cache slots are a runtime table, not a layout assumption | all |
-| MLA decode family (`mla_scores`, `mla_values`, `conjugate_rope`, grouped-linear) | #95 / PR #127 | latent-attention decode | DeepSeek-V4 |
+| MLA decode family (`mla_scores`, `mla_values`, `conjugate_rope`, grouped-linear) | #95 / PR #127 ✅ | latent-attention decode | DeepSeek-V4 |
 | DSA compressor ops (`compressor_append`, Ca/Cb entry compression) | #96 / PR #125 | sparse-attention cache maintenance | GLM, DeepSeek |
-| Lightning-indexer top-k (`scores → top-k`) | #97 / PR #119 | indexer selection stage | GLM, DeepSeek |
-| MoE decode ops (`moe_route` → indirected `expert_gemv` → `moe_combine` + shared expert) | #98 / PR #123 | routing + expert GEMV + combine | DeepSeek-V4, GLM |
-| `mHC` mixing (pre/post streams + Sinkhorn comb) | #99 / PR #124 | hyper-connection residual mixing | DeepSeek-V4, GLM |
+| Lightning-indexer top-k (`scores → top-k`) | #97 / PR #119 ✅ | indexer selection stage | GLM, DeepSeek |
+| MoE decode ops (`moe_route` → indirected `expert_gemv` → `moe_combine` + shared expert) | #98 / PR #123 ✅ | routing + expert GEMV + combine | DeepSeek-V4, GLM |
+| `mHC` mixing (pre/post streams + Sinkhorn comb) | #99 / PR #124 ✅ | hyper-connection residual mixing | DeepSeek-V4, GLM |
 | `rms_norm_gated` (sigmoid-gated RMSNorm) | #100 ✅ | GLM `o_norm` | GLM |
-| KDA decode ops (forget gate + gated delta rule + conv) | #101 | GLM linear-attention spine | GLM |
+| KDA decode ops (forget gate + gated delta rule + conv) | #101 ✅ (via #129/#130) | GLM linear-attention spine | GLM |
 
 Two IR primitives deserve emphasis because they encode the *hard* serving realities:
 
@@ -91,6 +91,16 @@ Two IR primitives deserve emphasis because they encode the *hard* serving realit
 | 1 | **Qwen3.5 hybrid** (GDN + full attention) | whole decode step via generic `compile_forward`; PRs #112/#114/#118/#122 → **PR #128** | bare env, numpy only: 13 passed/1 gated skip. Logits vs fp64 mirror: **max\|diff\| 2.4e-15**; every post-step pool (conv/ssm state, k/v pools, dense caches) exact at 1e-9; slot table non-identity rotation genuinely exercised; single launch confirmed |
 | 2 | **DeepSeek-V4** | MLA (#127) + DSA indexer top-k (#119) + compressor_append (#125) + MoE route→GEMV→combine (#123) + mHC (#124), over #93/#94/#91; **PR #129** | full decode step as one persistent megakernel |
 | 3 | **GLM-5.3-Flash** | whole-graph capture (`model_glm53.py`, `glm53_arch.py`): KDA spine `gdn_conv → kda_delta` (forget gate + elementwise-decay delta), dense + published 0.6B-flash dims | whole-graph protocol: raveled 1-D flat externals, per-layer conv/ssm state pools as **pairwise-disjoint write slabs**, fp32 host mirrors with explicit sid→host tracking, fp64 oracle mirroring floe's `glm53flash/forward.py` |
+
+### Post-landing hardening (the sweep that made it shippable)
+
+Landing the three stages surfaced integration debt that a dedicated sweep cleared: duplicated
+`kda_delta`/lowering registry entries from the #89+#90 union were removed (`d0355cf`), a shared
+task-body launch helper fixed **five latent-broken device template launches** (`e7114e3`), the
+device tests got a collection-order-proof CUDA CI gate (`4c11db5`, `47a3ebd`), and the
+discovery-contract ordering (`mla_fwd_split_for` before `mla_fwd`) was pinned by test
+(`2ed4a8a`-lineage). Lesson: a megakernel program's integration phase is its own measured
+campaign — the per-PR GPU sweeps (455→552 passing) were the evidence trail.
 
 The validation pattern is the repo's two-implementation model ([[Numerics-and-Oracle-Contracts]])
 taken to its logical conclusion: an **fp64 mirror of the whole step** (not just one kernel) is

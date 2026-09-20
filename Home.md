@@ -99,5 +99,9 @@ The source repo's issues and PRs are the primary evidence. Key threads mapped to
 | #78–#84 | The audit family: moe_align, mhc_pre split, dsa double-buffer, split-K, grid-stride pages | [[Kernel-Catalog]], [[Occupancy-Latency-and-the-Grid]] |
 | #79 | mhc_pre serial-chain split + fp32 associativity gates | [[Occupancy-Latency-and-the-Grid]], [[Numerics-and-Oracle-Contracts]] |
 | #85 | Per-arch GEMM config (GB10 (32,64) 1.4–2.3× at M≥16) | [[Same-Algorithm-Two-Chips]] |
+| #107 → #126 | dsa_topk prefetch ring (honest negative, +7%) → native fp8-MFMA, staging deleted (9×–32×) | [[The-Optimization-Ladder]], [[Kernel-Catalog]] |
+| #128, #129, #130 | Megakernel stage landings (Qwen3.5 / DeepSeek-V4 / GLM-5.3) + post-landing hardening sweep | [[The-Compiler-and-Megakernel-Program]] |
 | #86–#101 | Compiler op IR: rope, GDN, gemv_fp8, MLA, DSA, MoE, mHC, KDA ops | [[The-Compiler-and-Megakernel-Program]] |
 | #102 | Megakernel tracking: Qwen3.5 / DeepSeek-V4 / GLM-5.3 stages | [[The-Compiler-and-Megakernel-Program]] |
+| #63–#70 (torch_ops) | Self-validating op contract (`OpNotEligible`), `triton_attn`, vendored vLLM KDA/sparse-MLA | [[Numerics-and-Oracle-Contracts]], [[Kernel-Catalog]] |
+| KDA context parallel (`d9e4be2`) | Context-parallel chunked WY prefill (sequence split across ranks) | [[Kernel-Catalog]] (comm) |

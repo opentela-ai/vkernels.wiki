@@ -51,8 +51,13 @@ measured medians from the repo's perf records; "roof" always means the *binding*
 - **The indexer** (`dsa_topk_logits`, mfma/auto variant): 264 µs at msl=512 = **10.3× vs the
   fp32-Q scalar baseline** (2717 µs); occupancy-bound at one wavefront; `split_kv=64` gives
   another 4.7× at msl=4096 (190 µs), scaling near-linearly to 64 CUs; batch scaling free to
-  ~228. *But* at GLM's actual topk=2048 config the indexer's 1.2 ms **dominates** the ~0.4 ms
-  forward — the next lever lives there ([[Benchmarking-Discipline]] "next lever" column).
+  ~228.
+- **Indexer campaign closed (issue #126, PR #125/#107 lineage):** the prefetch-ring attempt
+  (PR #107, double-buffered fp8 K-tile staging) was correct but **+7% slower** — an honest
+  negative preserved in-tree. The winning move was the opposite of adding machinery: a **native
+  fp8-MFMA variant (16×16×32) with the LDS staging path deleted entirely** delivered **9× at
+  msl=512 and 32× at msl=4096 (split=64)** over the pre-campaign target. The staging buffer was
+  the latency, not the cure for it ([[The-Optimization-Ladder]] rung 7 postscript).
 - **Lesson:** the roofline said "nothing is saturated"; the grid + serial-chain diagnosis said
   everything.
 
@@ -75,6 +80,9 @@ measured medians from the repo's perf records; "roof" always means the *binding*
   ([[Debugging-Case-Files]] case 5).
 - **Lesson:** a serial recurrence has a latency roof; chunking buys parallelism at a fixed launch
   cost — the crossover is real and measured.
+- **Context parallelism** (commit `d9e4be2`): the chunked WY path gained a **context-parallel
+  variant** in the C++ backend (sequence split across ranks for long-context prefill), with relex
+  torch-op bindings and a gtest; contract and evidence in the repo's `docs/comm-context-parallel.md`.
 
 ### `mhc_pre` / `mhc_post` — Hyper-connection mixing (GLM-5.3-Flash / DeepSeek-V3)
 
@@ -212,6 +220,29 @@ for correctness and graph safety, and the *in-situ* 2.3–2.5 ms/token attributi
 as an isolated-GEMM problem (a fresh `[128,4096]` GEMV is ~6 µs) — the cost lives in the dispatch
 path, and TunableOp is the cheap in-situ lever ([[Benchmarking-Discipline]]).
 
+### torch_ops attention & fusion family (Triton — shipped, perf not yet journaled)
+
+The Python-side operator layer grew its own hot-path family (all correctness-tested against
+eager/oracle references, all behind the self-validating `OpNotEligible` contract — see
+[[Numerics-and-Oracle-Contracts]]):
+
+- **`triton_attn`** — paged single-token decode attention (fp32 accumulation, online softmax):
+  plain decode with the **new-token KV store fused into the attention pass**, a **GQA-grouped
+  variant** (per-KV-head programs walking the query-head group with tensor-core dots), and a
+  **split-KV flash-decoding** path (per-split partials + cross-split reduce) for long-context
+  small-batch decode. The fallback attention backend when FlashInfer is unavailable.
+- **`qk_norm_rope`** — fused per-head QK-RMSNorm + rotary in one kernel; the rounding sequence
+  matches the two-kernel chain exactly (rung-1 fusion with a numerics-preserving epilogue),
+  saving a launch and a full q/k read+write per layer.
+- **`glm_router.fused_router`** — GLM sigmoid top-k routing (bias, group mask, triple topk,
+  renorm, scaling) in one launch, with a lowest-index tie-break making selection deterministic
+  where `torch.topk`'s ordering is unspecified.
+- **`mhc_compose`** — mHC stream collapse/compose with an exact-fp32-matmul oracle.
+- **Vendored vLLM kernels** — fla **KDA chunked prefill** (`vllm_kda`/`vllm_kda_amd`, the
+  portable graph-capture-safe tier alongside the HIP WY kernel) and Triton **sparse-MLA/DSA**
+  (`vllm_sparse_mla`: ragged prefill + partial/reduce decode), plus the **AITER bridge**
+  (`aiter_ops`) behind availability probes for per-site A/B knobs.
+
 ## Comm family (issues #1–#49)
 
 KV layer gather/scatter, P2P run-list gathers, prepared fused KV donation/restoration, RCCL+OFI
@@ -266,6 +297,8 @@ Details and evidence: [[The-Compiler-and-Megakernel-Program]].
 | ring allreduce, OverlapExecutor, Channel/topology | correctness surface |
 | cross-node KV all-gather (#49 draft) | implemented; multi-node perf unmeasured |
 | RCCL OFI/CXI plugin | build + host-verified; transport A/B pending multi-node |
+| `triton_attn` (decode/GQA/split-KV), `qk_norm_rope`, `fused_router`, `mhc_compose` | torch_ops family; oracle-tested, no measured µs yet |
+| vendored `vllm_kda`/`vllm_kda_amd`/`vllm_sparse_mla`, `aiter_ops` bridge | vendored/probe tiers for the floe serving path; parity drivers in `bench/`, no perf journal |
 
 ---
 
@@ -301,6 +334,7 @@ Details and evidence: [[The-Compiler-and-Megakernel-Program]].
 | glm_fp8 gemv | 14% HBM | **instruction issue** | hardware fp8 convert / MFMA / fused gather |
 | p2p gather/donate | 90–100% of link/copy roofs | NVLink/D2D | done |
 | torch_ops qkv/mhc | 7.4× / 37× vs BLAS | BLAS algorithm choice | shipped |
+| dsa_topk_logits (native fp8-MFMA, #126) | 9× (msl=512) → **32×** (msl=4096, split=64) over pre-campaign target | staging was the latency — deleted it | done |
 
 The pattern across the table: **the kernels that are "done" are done because their dominant
 resource was addressed; the ones that aren't are waiting on either the grid, a chain, padding, or
