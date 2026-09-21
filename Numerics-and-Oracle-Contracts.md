@@ -89,6 +89,57 @@ through the GPU's branchless path — documented, and never present in real weig
 decode paths *must* differ, document it at the contract level; otherwise the first garbage-weight
 test will read as a kernel bug.
 
+### E4M3FN vs E4M3FNUZ: two dialects of "fp8", not one
+
+"E4M3" is a bit layout, not a numeric format — the exponent bias and NaN convention are part of
+the *dialect*, and the two vendors standardized on different ones:
+
+| | **e4m3fn** (NVIDIA / OCP) | **e4m3fnuz** (AMD / ROCm) |
+|---|---|---|
+| Exponent bias | **7** | **8** |
+| Max finite | **448** = 1.75·2⁸ (0x7E) | **240** = 1.875·2⁷ (0x7F) |
+| Min normal | 2⁻⁶ | 2⁻⁷ |
+| Min subnormal | 2⁻⁹ | 2⁻¹⁰ |
+| Infinities | none (that's the "fn") | none |
+| NaN | S.1111.111 → 0x7F / 0xFF | **0x80 only** |
+| Negative zero | yes (0x80) | none — zero is unsigned (0x00 only) |
+| Names | CUDA `__nv_fp8_e4m3`, torch `float8_e4m3fn`, Triton `tl.float8e4nv` | HIP `__hip_fp8_e4m3_fnuz`, torch `float8_e4m3fnuz`, Triton `tl.float8e4b8` |
+
+The consequences we care about, in contract form:
+
+- **The same byte decodes to different values.** fnuz's bias is one larger, so every byte
+  decodes to (roughly) half the fn value — 0x01 is the min subnormal 2⁻⁹ under fn but 2⁻¹⁰·(1/8)
+  under fnuz rules. **Never memcpy fp8 payloads across the boundary.** Converting a checkpoint is
+  decode (bias 7) → clamp ±240 → re-encode (bias 8), done once, loudly.
+- **Every shipped FP8 checkpoint is e4m3fn.** The OCP/TransformerEngine/torch ecosystem standard
+  is fn; that's what DeepSeek/GLM/Qwen FP8 weights contain. The ROCm serving stack (aiter,
+  hipBLASLt, torch on gfx942) consumes **fnuz** — so any weight crossing from checkpoint to AMD
+  GEMM passes through an explicit convert, not a view.
+- **Scales are dialect-bound.** A per-block scale is derived from the format's max (`absmax/448`
+  vs `absmax/240`); a fn scale reused on fnuz clips large values at 240, a fnuz scale reused on
+  fn wastes 1.87× of range. Rescale factors travel with the bytes or get recomputed — copying
+  them across is a silent 2×-ish corruption with no NaN to warn you.
+- **NaN sentinels differ by construction.** fn tests NaN as 0x7F/0xFF; fnuz has exactly one NaN
+  code, 0x80 — which under *fn* rules decodes to a large finite value. A byte-level "is this NaN"
+  check is therefore itself dialect-bound; the safest check is always decode-then-compare.
+- **Triton makes the trap compile-time-adjacent.** `tl.float8e4nv` and `tl.float8e4b8` are
+  explicit dtype names; a kernel hardcoding one either fails to build on the other vendor or —
+  if the name exists in both backends with different meanings — quantizes with the wrong max.
+  Branch the dtype selection on the target, as with every other per-arch config.
+- **Hardware agrees with the software dialect on gfx942**: the packed fp8 MFMA path consumes
+  fnuz natively; fn inputs must go through convert instructions first. When we delete a dequant
+  by feeding fp8 straight to MFMA (the #126 lesson), the operand must already be fnuz on AMD —
+  the checkpoint's fn bytes have been converted upstream, and the convert is where the ±240
+  clamp lives.
+
+Rule of thumb: **fp8 has a vendor sign bit on the semantics, not just the name.** Write the
+expected bias, max, and NaN code into the oracle contract per target — the same discipline as
+the documented 0x7F/0xFF asymmetry above, generalized to the whole format.
+
+[![FP8 dialects animation](animations/media/FP8Dialects.png)](animations/media/FP8Dialects.mp4)
+*▶ Animation: the two byte layouts side by side, and byte 0x01 decoding to 2⁻⁹ (fn) vs 2⁻¹⁰
+(fnuz) — same bytes, different numbers. (click to play)*
+
 ## Determinism
 
 - **`atomicAdd` combine is order-nondeterministic** — the fused-MoE down-combine sums ~16 expert

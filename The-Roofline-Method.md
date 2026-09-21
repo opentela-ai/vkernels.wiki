@@ -13,6 +13,10 @@ This is the repo's core discipline, and it is embarrassingly simple to state:
 Everything else on this page exists because steps 1–3 are easy to do *wrong*, and the repo's
 most instructive moments are the wrong versions.
 
+[![Roofline animation](animations/media/Roofline.png)](animations/media/Roofline.mp4)
+*▶ Animation: the two roofs, the ridge point, the serving GEMM at 36% of the real roof — and the
+2.2×-optimistic roof you get by assuming peak bandwidth. (click to play)*
+
 ## The formulas
 
 ```

@@ -25,7 +25,7 @@ and keep a CPU oracle that defines "correct."*
 | [[The-Optimization-Ladder]] | The ordered sequence of mechanisms that gets a kernel from naive to near-roof — each rung illustrated with real measured wins *and* losses from this repo. |
 | [[Occupancy-Latency-and-the-Grid]] | The most counter-intuitive family of findings: more blocks usually beats deeper pipelines; some kernels are bound by *serial latency*, not bandwidth or compute; how to tell the three regimes apart. |
 | [[Same-Algorithm-Two-Chips]] | Cross-architecture lessons: the same kernel on MI300A vs GB10 vs MI250X vs A100 reorders the optimization ladder; cross-node fabric caps; the per-arch config resolution. |
-| [[Numerics-and-Oracle-Contracts]] | The two-implementation model (CPU oracle + device kernel), round-to-nearest-even, FP64-direct oracles, base-2 softmax, determinism, quality gates, and tuning-persistence contracts. |
+| [[Numerics-and-Oracle-Contracts]] | The two-implementation model (CPU oracle + device kernel), round-to-nearest-even, FP64-direct oracles, base-2 softmax, determinism, quality gates, and tuning-persistence contracts — plus the fp8 dialect map: e4m3fn (NVIDIA) vs e4m3fnuz (ROCm) and why the two are byte-incompatible. |
 | [[LDS-and-Data-Layout]] | Shared-memory bank conflicts and the stride tricks that fix them, swizzling, vectorized loads, matrix-core fragment layouts, and inline fp4/fp8 dequantization. |
 | [[The-ISA-Level]] | AMDGPU assembly: instruction classes, SGPR/VGPR budgets, the wait-counter model, MFMA variants, the pinned-VGPR asm trap — and why instruction counting settles design arguments. |
 | [[Serving-CUDA-Graphs-and-Capture]] | CUDA/HIP graph capture rules, capture-safe scratch, decode-vs-prefill regimes, stream-safe ABI contracts, and end-to-end serving evidence. |
@@ -33,6 +33,17 @@ and keep a CPU oracle that defines "correct."*
 | [[Debugging-Case-Files]] | The war stories: NaNs that weren't NaNs, garbage from the wrong GPU, silent JIT failures, timer glitches — and the techniques that caught each. |
 | [[Benchmarking-Discipline]] | Event-timer floors, node-to-node noise, batching strategies, in-binary roof probes, profiling-tool choice, and how a "measurement" can lie. |
 | [[Kernel-Catalog]] | The per-kernel tour with headline measured numbers, percentage-of-roof for every family, and the lesson each kernel teaches. |
+
+## Animations
+
+Rendered Manim clips (sources + render recipe in `animations/`), embedded in their pages:
+
+| Clip | Page | What it shows |
+|---|---|---|
+| Roofline | [[The-Roofline-Method]] | the two roofs, ridge point, and why peak-based projections lie 2.2× |
+| Bank conflicts | [[LDS-and-Data-Layout]] | stride 1 vs 8 vs XOR-swizzle → cycle count |
+| Occupancy | [[Occupancy-Latency-and-the-Grid]] | narrower tiles → more blocks → CUs finally full |
+| fp8 dialects | [[Numerics-and-Oracle-Contracts]] | e4m3fn vs e4m3fnuz: same bytes, different numbers |
 
 ## Reading paths
 

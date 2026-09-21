@@ -7,6 +7,10 @@
 This page collects the repo's findings about the *third* axis of performance. The roofline tells
 you what the machine could do; this page is about why the machine never gets the chance.
 
+[![Occupancy animation](animations/media/OccupancyVsPipelining.png)](animations/media/OccupancyVsPipelining.mp4)
+*▶ Animation: narrowing the MoE tile (128×128 → 128×64 → 128×16) multiplies the blocks in flight
+and fills the CUs — 1.5–2.7× faster despite more redundant weight traffic. (click to play)*
+
 ## 1. Grid parallelism beats resource efficiency
 
 The pattern that recurs more than any other: a kernel with a "better" per-block schedule loses to

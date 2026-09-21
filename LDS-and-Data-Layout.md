@@ -6,6 +6,10 @@
 
 ## LDS bank conflicts: the silent 20×
 
+[![Bank conflict animation](animations/media/BankConflicts.png)](animations/media/BankConflicts.mp4)
+*▶ Animation: stride 1 lands one lane per bank; stride 8 collapses 32 lanes onto 4 banks
+(8-way conflict); the XOR-swizzle restores one word per cycle. (click to play)*
+
 LDS/SMEM has **32 banks** (4 B each). A wavefront's accesses are conflict-free only if the 64 (AMD)
 lanes touch distinct banks. The classic killer: **2-D arrays with row stride = a multiple of 32**.
 
@@ -128,7 +132,10 @@ tuning story). The 16-entry LUT version (CPU oracle) is bit-exact by constructio
 than the branchy per-byte loop.
 
 The same branchless trick decodes E4M3FN in the GLM block-FP8 GEMV (with the NaN-encoding
-asymmetry documented in [[Numerics-and-Oracle-Contracts]]).
+asymmetry documented in [[Numerics-and-Oracle-Contracts]]). Note the decode constants are
+*e4m3fn* constants (bias 7, max 448, NaN 0x7F/0xFF) — the ROCm-native **e4m3fnuz** dialect
+(bias 8, max 240, NaN 0x80, no −0) needs different bit tricks and different clamps; the two
+formats are byte-incompatible ([[Numerics-and-Oracle-Contracts]]).
 
 ### The dequant is the critical path, not the MMA
 
